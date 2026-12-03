@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import tempfile
-import time
+from contextlib import ExitStack
 from datetime import datetime
 
 import requests
@@ -12,21 +12,9 @@ import requests
 BACKEND_URL = os.getenv("FINDMYFILES_BACKEND_URL", "http://127.0.0.1:8000")
 
 REQUEST_TIMEOUT = (10, 300)
-POLL_INTERVAL_SECONDS = 1.0
-POLL_TIMEOUT_SECONDS = 600
 PAGE_SIZE = 10
 ID = os.getenv("USER_ID", "admin")
 PASSWORD = os.getenv("PASSWORD", "123")
-
-STATUS_ORDER = [
-    "Storage Complete",
-    "Ingestion Complete",
-    "Chunking Complete",
-    "Embedding Complete",
-    "Ingestion Successful",
-    "Ingestion Failed",
-]
-TERMINAL_STATUSES = {"Ingestion Successful", "Ingestion Failed"}
 
 STATUS_STYLES = {
     "Storage Complete": "#1f6feb",
@@ -57,137 +45,73 @@ def extract_error(response):
     return f"HTTP {response.status_code}"
 
 
-def status_text(row):
-    status = row.get("status", "unknown")
-    lines = [f"Status: {status}"]
-    if status == "Ingestion Failed":
-        lines.append(f"Failure reason: {row.get('error_message') or 'Unknown'}")
-    return "\n".join(lines)
-
-
 def render_formats(formats):
     if not formats:
         return "Could not load supported formats from the backend (is it running?)."
     return "Supported formats: " + ", ".join(formats)
 
 
-def upload_file(file_path):
-    with open(file_path, "rb") as f:
-        response = requests.post(
-            url=f"{BACKEND_URL}/upload/",
-            files={
-                "file": (os.path.basename(file_path), f, "application/octet-stream")
-            },
+def upload_files(file_paths):
+    with ExitStack() as stack:
+        files = [
+            (
+                "files",
+                (
+                    os.path.basename(file_path),
+                    stack.enter_context(open(file_path, "rb")),
+                    "application/octet-stream",
+                ),
+            )
+            for file_path in file_paths
+        ]
+        return requests.post(
+            url=f"{BACKEND_URL}/upload/batch/",
+            files=files,
             timeout=REQUEST_TIMEOUT,
         )
-    return response
 
 
-def poll_file_status(app_state_id, progress):
-    deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
-    seen = set()
-    while time.monotonic() < deadline:
-        time.sleep(POLL_INTERVAL_SECONDS)
-        try:
-            response = requests.get(
-                f"{BACKEND_URL}/files/{app_state_id}", timeout=(5, 15)
-            )
-        except requests.RequestException as e:
-            yield f"Error: failed to reach backend while polling: {e}"
-            return
-        if response.status_code == 404:
-            yield (
-                f"Error: no status entry found for this upload "
-                f"(`/files/{app_state_id}` returned 404)."
-            )
-            return
-        if response.status_code != 200:
-            yield f"Error: status request failed: {extract_error(response)}"
-            return
-
-        row = response.json()
-        status = row.get("status", "unknown")
-
-        if status in STATUS_ORDER and status not in seen:
-            seen.add(status)
-            fraction = STATUS_ORDER.index(status) / (len(STATUS_ORDER) - 1)
-            progress(fraction, desc=status)
-
-        yield status_text(row)
-
-        if status in TERMINAL_STATUSES:
-            return
-
-    yield (
-        f"Timeout: status did not reach a terminal state after "
-        f"{POLL_TIMEOUT_SECONDS}s. Check the worker queue."
-    )
-
-
-def ingest_file(file_path, progress=gr.Progress()):  # noqa: B008
-    if not file_path:
-        return "Error: no file selected.", None
-
-    file_name = os.path.basename(file_path)
-    extension = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
-
-    supported = get_formats()
-    if supported and extension not in supported:
-        return (
-            f"Error: `{extension or '(no extension)'}` is not a supported format. "
-            f"Supported: {', '.join(supported)}",
-            None,
-        )
+def ingest_files(file_paths):
+    if not file_paths:
+        raise gr.Error("Please select files to upload.")
 
     try:
-        response = upload_file(file_path)
-    except requests.RequestException as e:
-        return f"Error: upload failed: {e}", None
-
+        response = upload_files(file_paths)
+    except (OSError, requests.RequestException) as e:
+        raise gr.Error(f"Upload failed: {e}") from e
     if response.status_code != 200:
-        return f"Error: upload failed: {extract_error(response)}", None
+        raise gr.Error(f"Upload failed: {extract_error(response)}")
 
     try:
-        job = response.json()
-    except ValueError:
-        return "Error: unexpected response from backend.", None
+        payload = response.json()
+        results = payload["files"]
+        if not isinstance(results, list):
+            raise ValueError("Expected a list of files")
+        errors = [
+            f"{result['file_name']}: {result.get('error') or 'Upload failed'}"
+            for result in results
+            if result["status"] != "queued"
+        ]
+    except (ValueError, KeyError, TypeError) as e:
+        raise gr.Error("Unexpected upload response from backend.") from e
 
-    if "app_state_id" not in job:
-        formats = job.get("acceptable_formats") or supported
-        return (
-            f"Error: `{extension or '(no extension)'}` is not a supported format. "
-            f"Supported: {', '.join(formats)}",
-            None,
-        )
-
-    app_state_id = job["app_state_id"]
-
-    for item in poll_file_status(app_state_id, progress):
-        yield item, job
+    if errors:
+        gr.Warning("\n".join(errors))
+    gr.Info("Upload complete. Open Stats to view ingestion status.")
 
 
 def build_ingest_tab():
     with gr.Tab("Ingest"):
-        with gr.Row():
-            with gr.Column(scale=1):
-                gr.Markdown(
-                    "## Ingest a file\n"
-                    "Upload a file to the backend. It is stored immediately, then "
-                    "asynchronously extracted, chunked and embedded by the worker pool."
-                )
-                gr.Markdown(value=render_formats(get_formats()))
-                file_input = gr.File(label="File to ingest", type="filepath")
-                upload_button = gr.Button("Upload & Ingest", variant="primary")
-            with gr.Column(scale=1):
-                status_box = gr.Textbox(
-                    label="Ingestion Status", interactive=False, lines=3
-                )
-                details_box = gr.JSON(label="Job Response")
-        upload_button.click(
-            ingest_file,
-            inputs=[file_input],
-            outputs=[status_box, details_box],
+        gr.Markdown(
+            "## Ingest files\n"
+            "Select one or more files to upload. View ingestion status on the Stats tab."
         )
+        gr.Markdown(value=render_formats(get_formats()))
+        file_input = gr.File(
+            label="Files to ingest", type="filepath", file_count="multiple"
+        )
+        upload_button = gr.Button("Upload & Ingest", variant="primary")
+        upload_button.click(ingest_files, inputs=[file_input], outputs=[])
 
 
 def format_ts(ts):
@@ -495,7 +419,7 @@ def load_stats():
 
 
 def build_stats_tab():
-    with gr.Tab("Stats"):
+    with gr.Tab("Stats") as stats_tab:
         with gr.Row():
             total_label = gr.Label("Total: 0")
             successful_label = gr.Label("Successful: 0")
@@ -520,6 +444,16 @@ def build_stats_tab():
             show_search="filter",
         )
         refresh_button.click(
+            load_stats,
+            outputs=[
+                total_label,
+                successful_label,
+                failed_label,
+                in_progress_label,
+                stats_table,
+            ],
+        )
+        stats_tab.select(
             load_stats,
             outputs=[
                 total_label,
