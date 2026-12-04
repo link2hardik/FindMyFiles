@@ -13,7 +13,7 @@ class PdfIngestor(BaseIngestor):
         except Exception as e:
             raise IngestionError(f"Failed to initialize PdfIngestor: {str(e)}") from e
 
-    def extract_text(self, file):
+    def extract_text(self, file, use_api: bool = False):
         try:
             file.file_obj.seek(0)
             data = file.file_obj.read()

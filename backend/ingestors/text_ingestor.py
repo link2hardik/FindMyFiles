@@ -12,7 +12,7 @@ class TextIngestor(BaseIngestor):
         except Exception as e:
             raise IngestionError(f"Failed to initialize TextIngestor: {e}") from e
 
-    def extract_text(self, file: IngestableFile):
+    def extract_text(self, file: IngestableFile, use_api: bool = False):
 
         if file.extension not in self.accepted_formats:
             raise IngestionError(
