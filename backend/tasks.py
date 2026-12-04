@@ -8,7 +8,7 @@ from backend.vector_store.base_vector_store import VectorStoreError
 
 
 @celery_app.task(name="tasks.ingest_file")
-def process_ingest_file(file_id, app_state_id) -> str:
+def process_ingest_file(file_id, app_state_id, use_api=False) -> str:
     """Ingest the stored file end to end and return the file id."""
 
     try:
@@ -22,7 +22,7 @@ def process_ingest_file(file_id, app_state_id) -> str:
         if ingestor is None:
             raise IngestionError(f"No ingestor found for file type: {file.extension}")
 
-        text, metadata = ingestor.extract_text(file)
+        text, metadata = ingestor.extract_text(file, use_api=use_api)
         if not text or not text.strip():
             raise IngestionError(f"No text could be extracted from {file.file_name} ")
         APP_STATE.update_file(app_state_id, "Ingestion Complete")

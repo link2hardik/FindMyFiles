@@ -30,9 +30,9 @@ try:
 
     TEXT_INGESTOR = TextIngestor(accepted_formats=["txt", "md"])
     IMG_INGESTOR = ImageOCRIngestor(
-        accepted_formats=["jpg", "png", "jpeg"], use_api=True
+        accepted_formats=["jpg", "png", "jpeg"]
     )
-    AUDIO_INGESTOR = AudioIngestor(accepted_formats=["wav", "mp3"], use_api=False)
+    AUDIO_INGESTOR = AudioIngestor(accepted_formats=["wav", "mp3"])
     PDF_INGESTOR = PdfIngestor(accepted_formats=["pdf"])
 
     CHUNKER = RecursiveChunker(chunk_size=512, overlap=64)
