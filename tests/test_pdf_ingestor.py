@@ -177,14 +177,17 @@ class TestExtractText:
         assert "Hello from page one" in text
         assert "Second page content" in text
 
-    def test_returns_string_and_metadata_types(self, tmp_path, isolated_registry):
+    @pytest.mark.parametrize("use_api", [False, True])
+    def test_returns_string_and_metadata_types(
+        self, tmp_path, isolated_registry, use_api
+    ):
         """extract_text returns a str and a Metadata instance."""
         pdf_path = tmp_path / "sample.pdf"
         make_text_pdf(pdf_path, ["content"])
 
         with open(pdf_path, "rb") as f:
             ingestor = make_ingestor(["pdf"])
-            text, metadata = ingestor.extract_text(IngestableFile(f))
+            text, metadata = ingestor.extract_text(IngestableFile(f), use_api=use_api)
 
         assert type(text) is str
         assert type(metadata) is Metadata

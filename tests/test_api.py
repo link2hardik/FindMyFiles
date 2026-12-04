@@ -117,10 +117,16 @@ class TestStatistics:
 
 
 class TestUpload:
+    @pytest.mark.parametrize(
+        "params, expected",
+        [({}, False), ({"use_api": "true"}, True), ({"use_api": "false"}, False)],
+    )
     @patch("backend.app.process_ingest_file")
     @patch("backend.app.APP_STATE")
     @patch("backend.app.FILE_STORE")
-    def test_successful_upload(self, mock_fs, mock_state, mock_task, monkeypatch):
+    def test_successful_upload(
+        self, mock_fs, mock_state, mock_task, monkeypatch, params, expected
+    ):
         """POST /upload/ with a valid extension stores file, inserts state,
         dispatches celery task, and returns 200 with ids."""
         monkeypatch.setattr(BaseIngestor, "all_formats", {"txt"})
@@ -130,6 +136,7 @@ class TestUpload:
 
         resp = client.post(
             "/upload/",
+            params=params,
             files=_fake_file("note.txt", b"data"),
         )
 
@@ -140,7 +147,7 @@ class TestUpload:
         assert body["task_id"] == "task-abc"
         mock_fs.store.assert_called_once()
         mock_state.insert_file.assert_called_once()
-        mock_task.delay.assert_called_once_with(42, 99)
+        mock_task.delay.assert_called_once_with(42, 99, use_api=expected)
 
     def test_unsupported_extension_returns_422(self, monkeypatch):
         """POST /upload/ with an unsupported extension returns 422."""
@@ -250,10 +257,16 @@ class TestUpload:
 
 
 class TestBatchUpload:
+    @pytest.mark.parametrize(
+        "params, expected",
+        [({}, False), ({"use_api": "true"}, True), ({"use_api": "false"}, False)],
+    )
     @patch("backend.app.process_ingest_file")
     @patch("backend.app.APP_STATE")
     @patch("backend.app.FILE_STORE")
-    def test_successful_batch(self, mock_fs, mock_state, mock_task, monkeypatch):
+    def test_successful_batch(
+        self, mock_fs, mock_state, mock_task, monkeypatch, params, expected
+    ):
         """POST /upload/batch/ with two valid files stores, tracks, and
         dispatches both, returning one result per file."""
         monkeypatch.setattr(BaseIngestor, "all_formats", {"txt"})
@@ -263,6 +276,7 @@ class TestBatchUpload:
 
         resp = client.post(
             "/upload/batch/",
+            params=params,
             files=_fake_multi_files([("a.txt", b"aaa"), ("b.txt", b"bbb")]),
         )
 
@@ -280,7 +294,10 @@ class TestBatchUpload:
         assert all(f["error"] is None for f in files)
         assert mock_fs.store.call_count == 2
         assert mock_state.insert_file.call_count == 2
-        assert mock_task.delay.call_args_list == [call(42, 99), call(43, 100)]
+        assert mock_task.delay.call_args_list == [
+            call(42, 99, use_api=expected),
+            call(43, 100, use_api=expected),
+        ]
 
     @patch("backend.app.process_ingest_file")
     @patch("backend.app.APP_STATE")
@@ -313,7 +330,7 @@ class TestBatchUpload:
         assert "Unsupported file extension: exe" in bad["error"]
         mock_fs.store.assert_called_once()
         mock_state.insert_file.assert_called_once()
-        mock_task.delay.assert_called_once_with(42, 99)
+        mock_task.delay.assert_called_once_with(42, 99, use_api=False)
 
     def test_all_unsupported_returns_422(self, monkeypatch):
         """A batch where every file has an unsupported extension returns 422."""
@@ -371,7 +388,7 @@ class TestBatchUpload:
         assert queued["status"] == "queued"
         assert queued["file_id"] == 43
         mock_state.insert_file.assert_called_once()
-        mock_task.delay.assert_called_once_with(43, 100)
+        mock_task.delay.assert_called_once_with(43, 100, use_api=False)
 
     @patch("backend.app.process_ingest_file")
     @patch("backend.app.APP_STATE")
@@ -750,3 +767,20 @@ class TestFormats:
 
         assert resp.status_code == 200
         assert resp.json() == []
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@patch("backend.app.process_ingest_file")
+@patch("backend.app.FILE_STORE")
+def test_upload_rejects_invalid_use_api(mock_fs, mock_task, batch):
+    response = client.post(
+        "/upload/batch/" if batch else "/upload/",
+        params={"use_api": "invalid"},
+        files=_fake_multi_files([("a.txt", b"data")]) if batch else _fake_file(),
+    )
+    assert response.status_code == 422
+    assert any(
+        error["loc"] == ["query", "use_api"] for error in response.json()["detail"]
+    )
+    mock_fs.store.assert_not_called()
+    mock_task.delay.assert_not_called()

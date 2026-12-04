@@ -54,9 +54,10 @@ class BaseIngestor(ABC):
             BaseIngestor.ingestor_map[format] = self
 
     @abstractmethod
-    def extract_text(self, file: IngestableFile) -> tuple[str, Metadata]:
+    def extract_text(self, file: IngestableFile, use_api=False) -> tuple[str, Metadata]:
         """
         Given the media object, extract the relevant text and metadata.
+        Use API method for extraction if use_api == True.
         """
         pass
 

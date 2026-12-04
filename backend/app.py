@@ -35,7 +35,7 @@ def statistics():
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-async def _ingest_upload(upload: UploadFile) -> dict:
+async def _ingest_upload(upload: UploadFile, use_api) -> dict:
     """Store one uploaded file and queue its ingestion.
 
     Never raises: per-file problems are captured in the returned dict so a
@@ -88,7 +88,7 @@ async def _ingest_upload(upload: UploadFile) -> dict:
     result["app_state_id"] = app_state_id
 
     try:
-        task = process_ingest_file.delay(file_id, app_state_id)
+        task = process_ingest_file.delay(file_id, app_state_id, use_api=use_api)
     except Exception as e:
         # The file is stored but will never be processed; record that so
         # the row does not sit in "Storage Complete" indefinitely.
@@ -108,8 +108,8 @@ async def _ingest_upload(upload: UploadFile) -> dict:
 
 
 @app.post("/upload/")
-async def upload_file(file: Annotated[UploadFile, File()]):
-    result = await _ingest_upload(file)
+async def upload_file(file: Annotated[UploadFile, File()], use_api: bool = False):
+    result = await _ingest_upload(file, use_api=use_api)
 
     if result["status"] == "queued":
         return {
@@ -132,8 +132,10 @@ async def upload_file(file: Annotated[UploadFile, File()]):
 
 
 @app.post("/upload/batch/")
-async def upload_files(files: Annotated[list[UploadFile], File()]):
-    results = [await _ingest_upload(upload) for upload in files]
+async def upload_files(
+    files: Annotated[list[UploadFile], File()], use_api: bool = False
+):
+    results = [await _ingest_upload(upload, use_api=use_api) for upload in files]
 
     queued = [r for r in results if r["status"] == "queued"]
     rejected = [r for r in results if r["status"] == "rejected"]
