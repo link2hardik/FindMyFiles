@@ -51,7 +51,7 @@ def render_formats(formats):
     return "Supported formats: " + ", ".join(formats)
 
 
-def upload_files(file_paths):
+def upload_files(file_paths, use_api=False):
     with ExitStack() as stack:
         files = [
             (
@@ -66,17 +66,18 @@ def upload_files(file_paths):
         ]
         return requests.post(
             url=f"{BACKEND_URL}/upload/batch/",
+            params={"use_api": use_api},
             files=files,
             timeout=REQUEST_TIMEOUT,
         )
 
 
-def ingest_files(file_paths):
+def ingest_files(file_paths, use_api=False):
     if not file_paths:
         raise gr.Error("Please select files to upload.")
 
     try:
-        response = upload_files(file_paths)
+        response = upload_files(file_paths, use_api=use_api)
     except (OSError, requests.RequestException) as e:
         raise gr.Error(f"Upload failed: {e}") from e
     if response.status_code != 200:
@@ -110,8 +111,19 @@ def build_ingest_tab():
         file_input = gr.File(
             label="Files to ingest", type="filepath", file_count="multiple"
         )
+        use_api_input = gr.Checkbox(
+            label="Use API extraction",
+            value=False,
+            info=(
+                "Send images and audio to the configured API for image descriptions "
+                "and audio transcription. Unchecked uses local OCR and transcription. "
+                "Text and PDF extraction are unchanged."
+            ),
+        )
         upload_button = gr.Button("Upload & Ingest", variant="primary")
-        upload_button.click(ingest_files, inputs=[file_input], outputs=[])
+        upload_button.click(
+            ingest_files, inputs=[file_input, use_api_input], outputs=[]
+        )
 
 
 def format_ts(ts):
