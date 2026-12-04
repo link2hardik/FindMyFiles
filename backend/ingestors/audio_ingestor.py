@@ -27,7 +27,6 @@ class AudioIngestor(BaseIngestor):
         type="audio",
         accepted_formats: list[str] = None,
         name="default text",
-        use_api=True,
     ):
         try:
             super().__init__(type, accepted_formats, name)
@@ -37,15 +36,14 @@ class AudioIngestor(BaseIngestor):
             raise IngestionError(f"Failed to initialize AudioIngestor: {e}") from e
 
         self.client = None
-        self.use_api = use_api
 
-        if use_api and LLM_API_KEY:
+        if LLM_API_KEY:
             self.client = OpenAI(
                 api_key=LLM_API_KEY,
                 base_url=LLM_BASE_URL,
             )
 
-    def extract_text(self, file: IngestableFile):
+    def extract_text(self, file: IngestableFile ,use_api=False):
         try:
             file.file_obj.seek(0)
 
@@ -54,7 +52,7 @@ class AudioIngestor(BaseIngestor):
                     f"{file.extension} does not match any type in {self.accepted_formats}"
                 )
 
-            if self.use_api:
+            if use_api:
                 return self.extract_text_api(file), self.extract_metadata(file)
 
             return self.extract_text_local(file), self.extract_metadata(file)
