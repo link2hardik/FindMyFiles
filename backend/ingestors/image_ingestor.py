@@ -48,7 +48,7 @@ class ImageOCRIngestor(BaseIngestor):
     def engine(self):
         return get_ocr_engine()
 
-    def __init__(self, type="img", accepted_formats=None, name="OCR", use_api=True):
+    def __init__(self, type="img", accepted_formats=None, name="OCR"):
         try:
             super().__init__(type, accepted_formats, name)
             self.client = None
@@ -57,7 +57,7 @@ class ImageOCRIngestor(BaseIngestor):
                     api_key=LLM_API_KEY,
                     base_url=LLM_BASE_URL,
                 )
-            self.use_api = use_api
+
         except IngestionError as e:
             raise e
         except Exception as e:
@@ -65,41 +65,29 @@ class ImageOCRIngestor(BaseIngestor):
                 f"Failed to initialize ImageOCRIngestor: {str(e)}"
             ) from e
 
-    def extract_text(self, file):
+    def extract_text(self, file ,use_api=False):
         try:
             parts = []
-            ocr_text = self.ocr_extract(file).strip()
-            if ocr_text:
-                parts.append(ocr_text)
 
-            caption = self._try_caption(file)
-            if caption:
-                parts.append(f"Image Description: {caption}")
+            if use_api:
+                caption = self.api_caption(file)
+                parts.append(caption)
+
+            else:
+                ocr_text = self.ocr_extract(file).strip()
+                parts.append(ocr_text)
 
             text = ", ".join(parts)
             if not text:
                 raise IngestionError(
-                    f"Image {file.file_name} produced no text via OCR or API captioning."
+                    f"Image {file.file_name} produced no text via OCR or API captioning. API used: {use_api}"
                 )
-            return text, self.extract_metadata(file)
+            return f"Image Description / Text Content: {text}", self.extract_metadata(file)
+
         except IngestionError as e:
             raise e
         except Exception as e:
             raise IngestionError(f"Failed to extract text via OCR: {str(e)}") from e
-
-    def _try_caption(self, file: IngestableFile) -> str | None:
-        """Best-effort caption: returns None instead of failing the ingestion.
-
-        Captions are an enrichment on top of OCR, so a missing API key or a
-        failing API call must not discard text that OCR already extracted.
-        """
-        if not self.use_api or self.client is None:
-            return None
-        try:
-            return (self.api_caption(file) or "").strip() or None
-        except IngestionError as e:
-            logger.warning("Skipping caption for %s: %s", file.file_name, e)
-            return None
 
     def ocr_extract(self, file):
         try:
