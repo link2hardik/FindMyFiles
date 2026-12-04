@@ -116,9 +116,9 @@ def isolated_registry():
     BaseIngestor.ingestor_map.update(saved_map)
 
 
-def make_audio_ingestor(accepted_formats, use_api=False):
+def make_audio_ingestor(accepted_formats):
     """Build an AudioIngestor registered for the given formats."""
-    return AudioIngestor(accepted_formats=accepted_formats, use_api=use_api)
+    return AudioIngestor(accepted_formats=accepted_formats)
 
 
 def make_file(tmp_path, name, data=b"audio"):
@@ -204,8 +204,8 @@ class TestExtractTextApi:
 
         with make_file(tmp_path, "clip.mp3") as f:
             ingestable = IngestableFile(f, "clip.mp3")
-            ingestor = AudioIngestor(accepted_formats=["mp3"], use_api=True)
-            text, metadata = ingestor.extract_text(ingestable)
+            ingestor = AudioIngestor(accepted_formats=["mp3"])
+            text, metadata = ingestor.extract_text(ingestable, use_api=True)
 
         assert text == "transcribed api text"
         (call,) = ingestor.client.audio.transcriptions.calls
@@ -223,22 +223,22 @@ class TestExtractTextApi:
         monkeypatch.setattr(m, "OpenAI", lambda *a, **k: FakeAudioClient())
 
         with make_file(tmp_path, "clip.mp3") as f:
-            ingestor = AudioIngestor(accepted_formats=["mp3"], use_api=True)
+            ingestor = AudioIngestor(accepted_formats=["mp3"])
             ingestor.client = FakeAudioClient(error=RuntimeError("api down"))
 
             with pytest.raises(IngestionError, match="Failed to extract text") as exc:
-                ingestor.extract_text(IngestableFile(f, "clip.mp3"))
+                ingestor.extract_text(IngestableFile(f, "clip.mp3"), use_api=True)
 
         assert isinstance(exc.value.__cause__, RuntimeError)
 
     def test_missing_api_key_raises_ingestion_error_when_using_api(
         self, tmp_path, isolated_registry, monkeypatch
     ):
-        """Constructing with use_api=True and no LLM_API_KEY is allowed,
+        """Constructing without LLM_API_KEY is allowed,
         but extract_text raises IngestionError when trying to use the API."""
         monkeypatch.setattr(m, "LLM_API_KEY", None)
 
-        ingestor = AudioIngestor(accepted_formats=["mp3"], use_api=True)
+        ingestor = AudioIngestor(accepted_formats=["mp3"])
         assert ingestor.client is None
 
         with make_file(tmp_path, "clip.mp3") as f:
@@ -246,18 +246,17 @@ class TestExtractTextApi:
                 IngestionError,
                 match="LLM_API_KEY or GROQ_KEY environment variable not set",
             ):
-                ingestor.extract_text(IngestableFile(f, "clip.mp3"))
+                ingestor.extract_text(IngestableFile(f, "clip.mp3"), use_api=True)
 
     def test_local_mode_without_api_key_works(
         self, tmp_path, isolated_registry, monkeypatch
     ):
-        """use_api=False constructs cleanly without an API key and transcribes
-        locally."""
+        """Local extraction works without an API key."""
         monkeypatch.setattr(m, "LLM_API_KEY", None)
         monkeypatch.setattr(m, "WhisperModel", FakeWhisperModel)
 
         with make_file(tmp_path, "clip.wav") as f:
-            ingestor = AudioIngestor(accepted_formats=["wav"], use_api=False)
+            ingestor = AudioIngestor(accepted_formats=["wav"])
             text, metadata = ingestor.extract_text(IngestableFile(f, "clip.wav"))
 
         assert ingestor.client is None
@@ -305,7 +304,7 @@ class TestInit:
     def test_default_type_is_audio(self, isolated_registry):
         """The default ingestor type is 'audio', so metadata is correct even
         when no type is passed explicitly."""
-        ingestor = AudioIngestor(accepted_formats=["wav"], use_api=False)
+        ingestor = AudioIngestor(accepted_formats=["wav"])
 
         assert ingestor.type == "audio"
 
@@ -337,3 +336,25 @@ class TestRegistration:
             make_audio_ingestor(["audio-conflict"])
 
         assert "audio-conflict" in str(exc.value)
+
+
+@pytest.fixture(autouse=True)
+def no_api_key(monkeypatch):
+    """Prevent local tests from constructing a real API client."""
+    monkeypatch.setattr(m, "LLM_API_KEY", None)
+
+
+def test_same_audio_ingestor_switches_modes_per_call(
+    tmp_path, isolated_registry, monkeypatch
+):
+    monkeypatch.setattr(m, "WhisperModel", FakeWhisperModel)
+    ingestor = make_audio_ingestor(["wav"])
+    ingestor.client = FakeAudioClient()
+
+    with make_file(tmp_path, "clip.wav") as f:
+        file = IngestableFile(f, "clip.wav")
+        for use_api in (False, True, False):
+            text, _ = ingestor.extract_text(file, use_api=use_api)
+            assert text == ("transcribed api text" if use_api else "hello world")
+
+    assert len(ingestor.client.audio.transcriptions.calls) == 1

@@ -73,12 +73,17 @@ def make_file(tmp_path, name, data, binary=True):
 
 
 class TestExtractText:
-    def test_extracts_plain_text_and_metadata(self, tmp_path, isolated_registry):
+    @pytest.mark.parametrize("use_api", [False, True])
+    def test_extracts_plain_text_and_metadata(
+        self, tmp_path, isolated_registry, use_api
+    ):
         """extract_text returns the exact file contents as str plus a valid
         Metadata instance."""
         with make_file(tmp_path, "test.txt", "Hello World", binary=False) as f:
             ingestor = make_ingestor(["txt"])
-            text, metadata = ingestor.extract_text(IngestableFile(f, "test.txt"))
+            text, metadata = ingestor.extract_text(
+                IngestableFile(f, "test.txt"), use_api=use_api
+            )
 
         assert text == "Hello World"
         assert type(text) is str

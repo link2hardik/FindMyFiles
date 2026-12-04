@@ -21,7 +21,7 @@ def IngestableFile(file_obj, name=None, file_id=1):
 RapidOCR and the OpenAI/Groq chat client are faked at the module boundary so
 every path is exercised deterministically: OCR extraction (success, empty,
 engine failures, passthrough), API captioning (success, rate-limit retries,
-exhaustion, generic failures, missing key), the combined extract_text flow,
+exhaustion, generic failures, missing key), per-call extraction mode selection,
 metadata construction, error wrapping/chaining, and the format-registry
 registration. The isolated_registry fixture snapshots/restores the global
 registry so tests never leak state.
@@ -158,9 +158,9 @@ def no_sleep(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
 
 
-def make_ingestor(accepted_formats, use_api=True):
+def make_ingestor(accepted_formats):
     """Build an ImageOCRIngestor registered for the given formats."""
-    return ImageOCRIngestor(accepted_formats=accepted_formats, use_api=use_api)
+    return ImageOCRIngestor(accepted_formats=accepted_formats)
 
 
 def make_file(tmp_path, name, data=b"image"):
@@ -187,11 +187,10 @@ class TestEncodeImage:
 
 class TestInit:
     def test_defaults(self, isolated_registry):
-        """Defaults: type 'img', name 'OCR', use_api True, no client."""
+        """Defaults: type 'img', name 'OCR', no client."""
         ingestor = make_ingestor(["png"])
         assert ingestor.type == "img"
         assert ingestor.name == "OCR"
-        assert ingestor.use_api is True
         assert ingestor.client is None
         assert ingestor.accepted_formats == ["png"]
 
@@ -225,8 +224,8 @@ class TestInit:
         assert isinstance(ingestor.client, FakeOpenAIClient)
 
     def test_no_client_without_key(self, isolated_registry):
-        """Without LLM_API_KEY, client stays None even with use_api=True."""
-        ingestor = make_ingestor(["png"], use_api=True)
+        """Without LLM_API_KEY, client stays None."""
+        ingestor = make_ingestor(["png"])
         assert ingestor.client is None
 
     def test_unexpected_init_error_wraps_as_ingestion_error(
@@ -261,7 +260,7 @@ class TestOcrExtract:
         monkeypatch.setattr(m, "get_ocr_engine", lambda: engine)
 
         with make_file(tmp_path, "pic.png", data=b"png-bytes") as f:
-            ingestor = make_ingestor(["png"], use_api=False)
+            ingestor = make_ingestor(["png"])
             text = ingestor.ocr_extract(IngestableFile(f, "pic.png"))
 
         assert text == "hello world"
@@ -274,7 +273,7 @@ class TestOcrExtract:
         monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine(result=[]))
 
         with make_file(tmp_path, "pic.png") as f:
-            ingestor = make_ingestor(["png"], use_api=False)
+            ingestor = make_ingestor(["png"])
             assert ingestor.ocr_extract(IngestableFile(f, "pic.png")) == ""
 
     def test_resets_file_pointer_between_calls(
@@ -285,7 +284,7 @@ class TestOcrExtract:
         monkeypatch.setattr(m, "get_ocr_engine", lambda: engine)
 
         with make_file(tmp_path, "pic.png") as f:
-            ingestor = make_ingestor(["png"], use_api=False)
+            ingestor = make_ingestor(["png"])
             ingestable = IngestableFile(f, "pic.png")
             assert ingestor.ocr_extract(ingestable) == "hello world"
             assert ingestor.ocr_extract(ingestable) == "hello world"
@@ -302,7 +301,7 @@ class TestOcrExtract:
         )
 
         with make_file(tmp_path, "pic.png") as f:
-            ingestor = make_ingestor(["png"], use_api=False)
+            ingestor = make_ingestor(["png"])
             with pytest.raises(
                 IngestionError, match="Failed to extract text via OCR"
             ) as exc:
@@ -318,7 +317,7 @@ class TestOcrExtract:
         )
 
         with make_file(tmp_path, "pic.png") as f:
-            ingestor = make_ingestor(["png"], use_api=False)
+            ingestor = make_ingestor(["png"])
             with pytest.raises(IngestionError, match="ocr boom") as exc:
                 ingestor.ocr_extract(IngestableFile(f, "pic.png"))
         assert exc.value.__cause__ is None
@@ -328,7 +327,7 @@ class TestOcrExtract:
     ):
         """A read failure surfaces as a chained IngestionError, not OSError."""
         monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine())
-        ingestor = make_ingestor(["png"], use_api=False)
+        ingestor = make_ingestor(["png"])
         ingestable = IngestableFile(FailingReadBytesIO(b"x"), "pic.png")
 
         with pytest.raises(
@@ -341,7 +340,7 @@ class TestOcrExtract:
 class TestApiCaption:
     def test_missing_key_raises_ingestion_error(self, tmp_path, isolated_registry):
         """No client (no LLM_API_KEY) raises IngestionError, not ValueError."""
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         with make_file(tmp_path, "pic.png") as f:
             with pytest.raises(IngestionError, match="API key not provided."):
                 ingestor.api_caption(IngestableFile(f, "pic.png"))
@@ -349,7 +348,7 @@ class TestApiCaption:
     def test_zero_timeout_raises_without_calling_api(self, tmp_path, isolated_registry):
         """timeout=0 fails fast without any API call."""
         client = FakeOpenAIClient()
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = client
         with make_file(tmp_path, "pic.png") as f:
             with pytest.raises(IngestionError, match="Request limit reached"):
@@ -361,7 +360,7 @@ class TestApiCaption:
     ):
         """A successful caption is returned with the right model, tokens,
         temperature, and a data-URI image payload."""
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = FakeOpenAIClient(content="a sunny beach")
 
         with make_file(tmp_path, "pic.png", data=b"img-data") as f:
@@ -379,7 +378,7 @@ class TestApiCaption:
 
     def test_png_payload_uses_png_mime_type(self, tmp_path, isolated_registry):
         """PNG bytes are sent with image/png, not a hardcoded image/jpeg."""
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = FakeOpenAIClient()
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"rest"
 
@@ -391,7 +390,7 @@ class TestApiCaption:
 
     def test_seeks_file_before_encoding(self, isolated_registry):
         """The file pointer is reset to 0 before the image is read/encoded."""
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = FakeOpenAIClient()
 
         ingestable = IngestableFile(RecordingBytesIO(b"img-data"), "pic.png")
@@ -405,7 +404,7 @@ class TestApiCaption:
         sleeps = []
         monkeypatch.setattr(time, "sleep", sleeps.append)
         client = FakeOpenAIClient(rate_limit_times=1)
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = client
 
         with make_file(tmp_path, "pic.png") as f:
@@ -421,7 +420,7 @@ class TestApiCaption:
         """Persistent 429s stop after REQUEST_LIMIT attempts with a clean
         IngestionError."""
         client = FakeOpenAIClient(rate_limit_times=100)
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = client
 
         with make_file(tmp_path, "pic.png") as f:
@@ -435,7 +434,7 @@ class TestApiCaption:
     ):
         """A caller-supplied timeout caps the retry budget."""
         client = FakeOpenAIClient(rate_limit_times=100)
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = client
 
         with make_file(tmp_path, "pic.png") as f:
@@ -449,7 +448,7 @@ class TestApiCaption:
     ):
         """A non-rate-limit API failure surfaces as a chained IngestionError."""
         client = FakeOpenAIClient(error=RuntimeError("api down"))
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = client
 
         with make_file(tmp_path, "pic.png") as f:
@@ -462,7 +461,7 @@ class TestApiCaption:
 
     def test_encode_failure_wraps_as_ingestion_error(self, isolated_registry):
         """A file read failure during encoding is wrapped, not raw."""
-        ingestor = make_ingestor(["png"], use_api=True)
+        ingestor = make_ingestor(["png"])
         ingestor.client = FakeOpenAIClient()
         ingestable = IngestableFile(FailingReadBytesIO(b"x"), "pic.png")
 
@@ -474,122 +473,99 @@ class TestApiCaption:
 
 
 class TestExtractText:
-    def test_ocr_only_mode_returns_text_and_metadata(
-        self, tmp_path, isolated_registry, monkeypatch
+    @pytest.mark.parametrize("kwargs", [{}, {"use_api": False}])
+    def test_local_mode_returns_ocr_and_metadata(
+        self, tmp_path, isolated_registry, monkeypatch, kwargs
     ):
-        """use_api=False returns OCR text with valid Metadata."""
-        monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine())
-
+        engine = FakeOcrEngine()
+        monkeypatch.setattr(m, "get_ocr_engine", lambda: engine)
+        ingestor = make_ingestor(["png"])
+        ingestor.client = FakeOpenAIClient()
         with make_file(tmp_path, "pic.png") as f:
-            ingestor = make_ingestor(["png"], use_api=False)
-            text, metadata = ingestor.extract_text(IngestableFile(f, "pic.png"))
-
-        assert text == "hello world"
-        assert type(text) is str
-        assert type(metadata) is Metadata
+            text, metadata = ingestor.extract_text(
+                IngestableFile(f, "pic.png"), **kwargs
+            )
+        assert text == "Image Description / Text Content: hello world"
+        assert isinstance(metadata, Metadata)
         assert metadata.file_name == "pic.png"
         assert metadata.extension == "png"
         assert metadata.type == "img"
         assert isinstance(metadata.created_at_ts, float)
+        assert engine.last_bytes == b"image"
+        assert ingestor.client.calls == []
 
-    def test_api_mode_appends_caption(self, tmp_path, isolated_registry, monkeypatch):
-        """use_api=True appends the caption to the OCR text."""
-        monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine())
-        ingestor = make_ingestor(["png"], use_api=True)
+    def test_api_mode_skips_ocr(self, tmp_path, isolated_registry, monkeypatch):
+        engine = FakeOcrEngine(error=AssertionError("OCR must not run"))
+        monkeypatch.setattr(m, "get_ocr_engine", lambda: engine)
+        ingestor = make_ingestor(["png"])
         ingestor.client = FakeOpenAIClient(content="a sunny beach")
-
         with make_file(tmp_path, "pic.png") as f:
-            text, _ = ingestor.extract_text(IngestableFile(f, "pic.png"))
-
-        assert text == "hello world, Image Description: a sunny beach"
-
-    def test_empty_ocr_without_api_raises(
-        self, tmp_path, isolated_registry, monkeypatch
-    ):
-        """No OCR text and no API means extraction fails."""
-        monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine(result=[]))
-
-        with make_file(tmp_path, "pic.png") as f:
-            ingestor = make_ingestor(["png"], use_api=False)
-            with pytest.raises(IngestionError, match="produced no text"):
-                ingestor.extract_text(IngestableFile(f, "pic.png"))
-
-    def test_empty_ocr_with_api_caption_returns_caption(
-        self, tmp_path, isolated_registry, monkeypatch
-    ):
-        """A scanned/blank image with no OCR text still works via caption."""
-        monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine(result=[]))
-        ingestor = make_ingestor(["png"], use_api=True)
-        ingestor.client = FakeOpenAIClient(content="a blank page")
-
-        with make_file(tmp_path, "pic.png") as f:
-            text, metadata = ingestor.extract_text(IngestableFile(f, "pic.png"))
-
-        assert text == "Image Description: a blank page"
+            text, metadata = ingestor.extract_text(
+                IngestableFile(f, "pic.png"), use_api=True
+            )
+        assert text == "Image Description / Text Content: a sunny beach"
         assert metadata.type == "img"
+        assert engine.last_bytes is None
+        assert len(ingestor.client.calls) == 1
 
-    def test_missing_key_keeps_ocr_text(self, tmp_path, isolated_registry, monkeypatch):
-        """With use_api=True but no API key, OCR text still ingests; captioning
-        is skipped instead of failing the whole image."""
-        monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine())
-        ingestor = make_ingestor(["png"], use_api=True)
-
-        with make_file(tmp_path, "pic.png") as f:
-            text, _ = ingestor.extract_text(IngestableFile(f, "pic.png"))
-
-        assert text == "hello world"
-
-    def test_api_failure_keeps_ocr_text(self, tmp_path, isolated_registry, monkeypatch):
-        """A failing vision API does not discard successfully OCR'd text."""
-        monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine())
-        ingestor = make_ingestor(["png"], use_api=True)
-        ingestor.client = FakeOpenAIClient(error=RuntimeError("api down"))
-
-        with make_file(tmp_path, "pic.png") as f:
-            text, metadata = ingestor.extract_text(IngestableFile(f, "pic.png"))
-
-        assert text == "hello world"
-        assert metadata.file_name == "pic.png"
-
-    def test_api_failure_without_ocr_text_raises(
-        self, tmp_path, isolated_registry, monkeypatch
+    @pytest.mark.parametrize("use_api", [False, True])
+    def test_empty_result_raises(
+        self, tmp_path, isolated_registry, monkeypatch, use_api
     ):
-        """When neither OCR nor the API yields text, extraction fails."""
         monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine(result=[]))
-        ingestor = make_ingestor(["png"], use_api=True)
-        ingestor.client = FakeOpenAIClient(error=RuntimeError("api down"))
-
+        ingestor = make_ingestor(["png"])
+        ingestor.client = FakeOpenAIClient(content="")
         with make_file(tmp_path, "pic.png") as f:
             with pytest.raises(IngestionError, match="produced no text"):
-                ingestor.extract_text(IngestableFile(f, "pic.png"))
+                ingestor.extract_text(IngestableFile(f, "pic.png"), use_api=use_api)
 
-    def test_caption_only_when_ocr_is_empty(
+    def test_missing_api_key_raises(self, tmp_path, isolated_registry):
+        ingestor = make_ingestor(["png"])
+        with make_file(tmp_path, "pic.png") as f:
+            with pytest.raises(IngestionError, match="API key not provided"):
+                ingestor.extract_text(IngestableFile(f, "pic.png"), use_api=True)
+
+    def test_api_failure_propagates_without_ocr_fallback(
         self, tmp_path, isolated_registry, monkeypatch
     ):
-        """A blank image with a successful caption ingests the caption alone."""
-        monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine(result=[]))
-        ingestor = make_ingestor(["png"], use_api=True)
-        ingestor.client = FakeOpenAIClient(content="a blank page")
-
+        engine = FakeOcrEngine()
+        monkeypatch.setattr(m, "get_ocr_engine", lambda: engine)
+        ingestor = make_ingestor(["png"])
+        ingestor.client = FakeOpenAIClient(error=RuntimeError("api down"))
         with make_file(tmp_path, "pic.png") as f:
-            text, _ = ingestor.extract_text(IngestableFile(f, "pic.png"))
+            with pytest.raises(
+                IngestionError, match="Failed to fetch image captions via API"
+            ) as exc:
+                ingestor.extract_text(IngestableFile(f, "pic.png"), use_api=True)
+        assert isinstance(exc.value.__cause__, RuntimeError)
+        assert engine.last_bytes is None
 
-        assert text == "Image Description: a blank page"
+    def test_same_ingestor_switches_modes_per_call(
+        self, tmp_path, isolated_registry, monkeypatch
+    ):
+        monkeypatch.setattr(m, "get_ocr_engine", lambda: FakeOcrEngine())
+        ingestor = make_ingestor(["png"])
+        ingestor.client = FakeOpenAIClient(content="a caption")
+        with make_file(tmp_path, "pic.png") as f:
+            file = IngestableFile(f, "pic.png")
+            for use_api in (False, True, False):
+                text, _ = ingestor.extract_text(file, use_api=use_api)
+                expected = "a caption" if use_api else "hello world"
+                assert text == f"Image Description / Text Content: {expected}"
+        assert len(ingestor.client.calls) == 1
 
     def test_ocr_engine_failure_wraps_with_ingestion_context(
         self, tmp_path, isolated_registry, monkeypatch
     ):
-        """extract_text surfaces engine failures as a chained IngestionError."""
         monkeypatch.setattr(
             m,
             "get_ocr_engine",
             lambda: FakeOcrEngine(error=RuntimeError("engine crash")),
         )
-        ingestor = make_ingestor(["png"], use_api=False)
-
+        ingestor = make_ingestor(["png"])
         with make_file(tmp_path, "pic.png") as f:
             with pytest.raises(
                 IngestionError, match="Failed to extract text via OCR"
             ) as exc:
-                ingestor.extract_text(IngestableFile(f, "pic.png"))
+                ingestor.extract_text(IngestableFile(f, "pic.png"), use_api=False)
         assert isinstance(exc.value.__cause__, RuntimeError)

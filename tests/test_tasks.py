@@ -49,9 +49,11 @@ class FakeIngestor(BaseIngestor):
         self._text = text
         self._metadata = metadata
         self._error = error
+        self.extraction_modes = []
         super().__init__(type="fake", accepted_formats=["fake"], name="FakeIngestor")
 
-    def extract_text(self, file):
+    def extract_text(self, file, use_api=False):
+        self.extraction_modes.append(use_api)
         if self._error:
             raise self._error
         meta = self._metadata or _fake_metadata(file.file_name, file.extension)
@@ -64,12 +66,16 @@ class FakeIngestor(BaseIngestor):
 
 
 class TestSuccessfulPipeline:
+    @pytest.mark.parametrize(
+        "kwargs, expected",
+        [({}, False), ({"use_api": False}, False), ({"use_api": True}, True)],
+    )
     @patch("backend.tasks.VECTOR_STORE")
     @patch("backend.tasks.CHUNKER")
     @patch("backend.tasks.APP_STATE")
     @patch("backend.tasks.FILE_STORE")
     def test_full_pipeline_updates_status_at_each_stage(
-        self, mock_fs, mock_state, mock_chunker, mock_vs
+        self, mock_fs, mock_state, mock_chunker, mock_vs, kwargs, expected
     ):
         """The task calls APP_STATE.update_file at every pipeline stage and
         ends with 'Ingestion Successful'."""
@@ -82,7 +88,8 @@ class TestSuccessfulPipeline:
         mock_chunker.split_text.return_value = ["chunk1", "chunk2"]
         mock_vs.add.return_value = None
 
-        process_ingest_file(file_id=1, app_state_id=10)
+        process_ingest_file(file_id=1, app_state_id=10, **kwargs)
+        assert ingestor.extraction_modes == [expected]
 
         # Verify status updates in order
         update_calls = mock_state.update_file.call_args_list
