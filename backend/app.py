@@ -108,7 +108,7 @@ async def _ingest_upload(upload: UploadFile, use_api) -> dict:
 
 
 @app.post("/upload/")
-async def upload_file(file: Annotated[UploadFile, File()],use_api: bool = False):
+async def upload_file(file: Annotated[UploadFile, File()], use_api: bool = False):
     result = await _ingest_upload(file, use_api=use_api)
 
     if result["status"] == "queued":
@@ -132,7 +132,9 @@ async def upload_file(file: Annotated[UploadFile, File()],use_api: bool = False)
 
 
 @app.post("/upload/batch/")
-async def upload_files(files: Annotated[list[UploadFile], File()], use_api: bool = False):
+async def upload_files(
+    files: Annotated[list[UploadFile], File()], use_api: bool = False
+):
     results = [await _ingest_upload(upload, use_api=use_api) for upload in files]
 
     queued = [r for r in results if r["status"] == "queued"]

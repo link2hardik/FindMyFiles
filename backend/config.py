@@ -29,9 +29,7 @@ try:
     LLM_AUDIO_MODEL = os.getenv("LLM_AUDIO_MODEL", "whisper-large-v3-turbo")
 
     TEXT_INGESTOR = TextIngestor(accepted_formats=["txt", "md"])
-    IMG_INGESTOR = ImageOCRIngestor(
-        accepted_formats=["jpg", "png", "jpeg"]
-    )
+    IMG_INGESTOR = ImageOCRIngestor(accepted_formats=["jpg", "png", "jpeg"])
     AUDIO_INGESTOR = AudioIngestor(accepted_formats=["wav", "mp3"])
     PDF_INGESTOR = PdfIngestor(accepted_formats=["pdf"])
 

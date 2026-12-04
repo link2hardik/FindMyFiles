@@ -65,7 +65,7 @@ class ImageOCRIngestor(BaseIngestor):
                 f"Failed to initialize ImageOCRIngestor: {str(e)}"
             ) from e
 
-    def extract_text(self, file ,use_api=False):
+    def extract_text(self, file, use_api=False):
         try:
             parts = []
 
@@ -82,7 +82,9 @@ class ImageOCRIngestor(BaseIngestor):
                 raise IngestionError(
                     f"Image {file.file_name} produced no text via OCR or API captioning. API used: {use_api}"
                 )
-            return f"Image Description / Text Content: {text}", self.extract_metadata(file)
+            return f"Image Description / Text Content: {text}", self.extract_metadata(
+                file
+            )
 
         except IngestionError as e:
             raise e

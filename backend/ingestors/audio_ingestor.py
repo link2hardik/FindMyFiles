@@ -43,7 +43,7 @@ class AudioIngestor(BaseIngestor):
                 base_url=LLM_BASE_URL,
             )
 
-    def extract_text(self, file: IngestableFile ,use_api=False):
+    def extract_text(self, file: IngestableFile, use_api=False):
         try:
             file.file_obj.seek(0)
 
