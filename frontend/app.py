@@ -4,10 +4,12 @@ import os
 import re
 import shutil
 import tempfile
+from html import escape
 from contextlib import ExitStack
 from datetime import datetime
 
 import requests
+from gradio import processing_utils
 
 BACKEND_URL = os.getenv("FINDMYFILES_BACKEND_URL", "http://127.0.0.1:8000")
 
@@ -51,7 +53,7 @@ def render_formats(formats):
     return "Supported formats: " + ", ".join(formats)
 
 
-def upload_files(file_paths):
+def upload_files(file_paths, use_api=False):
     with ExitStack() as stack:
         files = [
             (
@@ -66,17 +68,18 @@ def upload_files(file_paths):
         ]
         return requests.post(
             url=f"{BACKEND_URL}/upload/batch/",
+            params={"use_api": use_api},
             files=files,
             timeout=REQUEST_TIMEOUT,
         )
 
 
-def ingest_files(file_paths):
+def ingest_files(file_paths, use_api=False):
     if not file_paths:
         raise gr.Error("Please select files to upload.")
 
     try:
-        response = upload_files(file_paths)
+        response = upload_files(file_paths, use_api=use_api)
     except (OSError, requests.RequestException) as e:
         raise gr.Error(f"Upload failed: {e}") from e
     if response.status_code != 200:
@@ -110,8 +113,19 @@ def build_ingest_tab():
         file_input = gr.File(
             label="Files to ingest", type="filepath", file_count="multiple"
         )
+        use_api_input = gr.Checkbox(
+            label="Use API extraction",
+            value=False,
+            info=(
+                "Send images and audio to the configured API for image descriptions "
+                "and audio transcription. Unchecked uses local OCR and transcription. "
+                "Text and PDF extraction are unchanged."
+            ),
+        )
         upload_button = gr.Button("Upload & Ingest", variant="primary")
-        upload_button.click(ingest_files, inputs=[file_input], outputs=[])
+        upload_button.click(
+            ingest_files, inputs=[file_input, use_api_input], outputs=[]
+        )
 
 
 def format_ts(ts):
@@ -375,8 +389,58 @@ def format_timestamp(ts):
 def colored_status(status):
     color = STATUS_STYLES.get(status)
     if not color:
-        return str(status or "")
-    return f"<span style='color:{color};font-weight:600'>{status}</span>"
+        return escape(str(status or ""))
+    return f"<span style='color:{color};font-weight:600'>{escape(status)}</span>"
+
+
+def render_stats_table(rows):
+    headers = [
+        "File",
+        "Type",
+        "Size",
+        "Status",
+        "Error",
+        "Time Taken (s)",
+        "Added",
+        "Last Updated",
+        "Download",
+    ]
+    table_rows = []
+    for row in rows:
+        values = [
+            row.get("file_name"),
+            row.get("file_type"),
+            format_size(row.get("file_size")),
+            row.get("status"),
+            row.get("error_message"),
+            row.get("duration_seconds"),
+            format_timestamp(row.get("add_timestamp")),
+            format_timestamp(row.get("last_update_timestamp")),
+        ]
+        cells = [
+            f"<td>{escape(str(value)) if value is not None else ''}</td>"
+            for value in values
+        ]
+        cells[3] = f"<td>{colored_status(row.get('status'))}</td>"
+        file_id = row.get("file_id")
+        if file_id is None:
+            cells.append('<td><button type="button" disabled>Unavailable</button></td>')
+        else:
+            cells.append(
+                f'<td><button type="button" data-file-id="{int(file_id)}" '
+                f'data-file-name="{escape(str(row.get("file_name") or "download.bin"), quote=True)}">Download</button></td>'
+            )
+        table_rows.append("<tr>" + "".join(cells) + "</tr>")
+    if not table_rows:
+        table_rows.append('<tr><td colspan="9">No files uploaded yet.</td></tr>')
+    return (
+        '<label>Filter files <input type="search" placeholder="Search files" aria-label="Filter files"></label>'
+        '<p role="status" aria-live="polite"></p><div class="table-scroll"><table><thead><tr>'
+        + "".join(f"<th scope='col'>{header}</th>" for header in headers)
+        + "</tr></thead><tbody>"
+        + "".join(table_rows)
+        + "</tbody></table></div>"
+    )
 
 
 def load_stats():
@@ -395,26 +459,12 @@ def load_stats():
     failed = sum(1 for r in rows if r.get("status") == "Ingestion Failed")
     in_progress = total - successful - failed
 
-    file_rows = [
-        [
-            r.get("file_name"),
-            r.get("file_type") or "",
-            format_size(r.get("file_size")),
-            colored_status(r.get("status")),
-            r.get("error_message") or "",
-            r.get("duration_seconds"),
-            format_timestamp(r.get("add_timestamp")),
-            format_timestamp(r.get("last_update_timestamp")),
-        ]
-        for r in rows
-    ]
-
     return (
         f"Total: {total}",
         f"Successful: {successful}",
         f"Failed: {failed}",
         f"In progress: {in_progress}",
-        file_rows,
+        render_stats_table(rows),
     )
 
 
@@ -426,50 +476,74 @@ def build_stats_tab():
             failed_label = gr.Label("Failed: 0")
             in_progress_label = gr.Label("In progress: 0")
         refresh_button = gr.Button("Refresh", variant="primary")
-        stats_table = gr.Dataframe(
+
+        def prepare_stats_download(file_id):
+            path = download_file(int(file_id))
+            try:
+                return processing_utils.move_files_to_cache(
+                    gr.FileData(path=path).model_dump(), stats_table, postprocess=True
+                )
+            finally:
+                os.unlink(path)
+
+        stats_table = gr.HTML(
+            value=render_stats_table([]),
             label="Files",
-            headers=[
-                "File",
-                "Type",
-                "Size",
-                "Status",
-                "Error",
-                "Time Taken (s)",
-                "Added",
-                "Last Updated",
-            ],
-            datatype=["str", "str", "str", "markdown", "str", "number", "str", "str"],
-            interactive=False,
-            wrap=True,
-            show_search="filter",
+            show_label=True,
+            container=True,
+            server_functions=[prepare_stats_download],
+            css_template="""
+                .table-scroll { overflow: auto; max-height: 500px; }
+                table { width: 100%; border-collapse: collapse; }
+                th, td { padding: 10px; text-align: left; border-bottom: 1px solid var(--border-color-primary); }
+                th { white-space: nowrap; }
+                td { overflow-wrap: anywhere; }
+                button { padding: 6px 12px; border: 1px solid var(--border-color-primary); border-radius: 6px; cursor: pointer; }
+                button:disabled { opacity: .5; cursor: default; }
+                input { padding: 6px; border: 1px solid var(--border-color-primary); border-radius: 6px; }
+            """,
+            js_on_load="""
+                element.addEventListener('input', (event) => {
+                    if (!event.target.matches('input[type="search"]')) return;
+                    const query = event.target.value.toLowerCase();
+                    element.querySelectorAll('tbody tr').forEach(row => {
+                        row.hidden = !row.textContent.toLowerCase().includes(query);
+                    });
+                });
+                element.addEventListener('click', async (event) => {
+                    const button = event.target.closest('button[data-file-id]');
+                    if (!button || button.disabled) return;
+                    const status = element.querySelector('[role="status"]');
+                    button.disabled = true;
+                    button.textContent = 'Downloading…';
+                    status.textContent = '';
+                    try {
+                        const file = await server.prepare_stats_download(Number(button.dataset.fileId));
+                        const link = document.createElement('a');
+                        link.href = new URL(file.url.replace(/^\\//, ''), new URL('.', window.location.href)).href;
+                        link.download = button.dataset.fileName;
+                        element.appendChild(link);
+                        link.click();
+                        link.remove();
+                    } catch (error) {
+                        status.textContent = 'Download failed. Please try again.';
+                    } finally {
+                        button.disabled = false;
+                        button.textContent = 'Download';
+                    }
+                });
+            """,
         )
-        refresh_button.click(
-            load_stats,
-            outputs=[
-                total_label,
-                successful_label,
-                failed_label,
-                in_progress_label,
-                stats_table,
-            ],
-        )
-        stats_tab.select(
-            load_stats,
-            outputs=[
-                total_label,
-                successful_label,
-                failed_label,
-                in_progress_label,
-                stats_table,
-            ],
-        )
-        return [
+        outputs = [
             total_label,
             successful_label,
             failed_label,
             in_progress_label,
             stats_table,
         ]
+        refresh_button.click(load_stats, outputs=outputs)
+        stats_tab.select(load_stats, outputs=outputs)
+        return outputs
 
 
 supported_formats = get_formats()
