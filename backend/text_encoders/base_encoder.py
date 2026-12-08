@@ -1,6 +1,6 @@
 from abc import abstractmethod, ABC
 
-class TextEncoder:
+class BaseEncoder(ABC):
     @abstractmethod
     def encode_documents(self, texts: list[str]) -> list[list[float]]:
         ...
