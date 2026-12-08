@@ -1,17 +1,18 @@
 import torch
 from sentence_transformers import SentenceTransformer
 from .base_encoder import BaseEncoder
+from functools import cached_property
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+DEVICE = "cpu"
 
-class TextEncoder(BaseEncoder):
-    def __init__(self, encoder = None):
-        self.encoder = encoder
-        if encoder is None:
-            self.encoder = SentenceTransformer(
-                "nomic-ai/nomic-embed-text-v1.5",
-                trust_remote_code=False,
-                device = DEVICE)
+class MonaAIEncoder(BaseEncoder):
+    @cached_property
+    def encoder(self):
+        return SentenceTransformer(
+            "nomic-ai/nomic-embed-text-v1.5",
+            trust_remote_code=False,
+            device = DEVICE
+        )
     
     def encode_documents(self, texts: list[str]) -> list[list[float]]:
         return self.encoder.encode(
@@ -27,4 +28,3 @@ class TextEncoder(BaseEncoder):
             normalize_embeddings=True,
         )[0].tolist()
             
-
