@@ -1,6 +1,6 @@
 """Integration tests for FastAPI routes in backend.app.
 
-All external dependencies (FILE_STORE, VECTOR_STORE, APP_STATE, process_ingest_file)
+All external dependencies (FILE_STORE, ENCODER, VECTOR_STORE, APP_STATE, process_ingest_file)
 are mocked at their import site in backend.app. Tests use FastAPI's TestClient
 for synchronous request/response testing. No real databases, file systems, or
 Celery workers are involved.
@@ -18,9 +18,18 @@ from backend.app_state import AppStateError
 from backend.filestore.base_filestore import FileStoreError, IngestableFile
 from backend.filestore.local_filestore import DataNotFoundError
 from backend.ingestors.base_ingestor import BaseIngestor
+from backend.text_encoders import EmbeddingError
 from backend.vector_store.local_vec_store import ChromaDBError
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def mock_encoder():
+    """Search tests embed queries deterministically without downloading models."""
+    with patch("backend.app.ENCODER") as encoder:
+        encoder.encode_query.return_value = [0.6, 0.8]
+        yield encoder
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +489,7 @@ class TestBatchUpload:
 
 class TestSearch:
     @patch("backend.app.VECTOR_STORE")
-    def test_search_returns_results(self, mock_vs):
+    def test_search_returns_results(self, mock_vs, mock_encoder):
         """POST /search/ returns shaped results from the vector store."""
         mock_vs.get.return_value = {
             "ids": [["chunk-1"]],
@@ -498,7 +507,18 @@ class TestSearch:
         assert body["query"] == "test query"
         assert body["total_results"] == 1
         assert body["results"][0]["chunk_text"] == "some text"
-        mock_vs.get.assert_called_once()
+        mock_encoder.encode_query.assert_called_once_with("test query")
+        mock_vs.get.assert_called_once_with([0.6, 0.8], k=5, constraints=None)
+
+    @patch("backend.app.VECTOR_STORE")
+    def test_embedding_error_returns_500_without_querying_store(
+        self, mock_vs, mock_encoder
+    ):
+        mock_encoder.encode_query.side_effect = EmbeddingError("encoder unavailable")
+        response = client.post("/search/", json={"q": "test"})
+        assert response.status_code == 500
+        assert response.json()["detail"] == "encoder unavailable"
+        mock_vs.get.assert_not_called()
 
     @patch("backend.app.VECTOR_STORE")
     def test_search_empty_results(self, mock_vs):
