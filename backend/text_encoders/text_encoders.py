@@ -4,6 +4,7 @@ from functools import cached_property
 
 DEVICE = "cpu"
 
+
 class MonaAIEncoder(BaseEncoder):
     @cached_property
     def encoder(self):

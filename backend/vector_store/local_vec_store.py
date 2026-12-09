@@ -26,7 +26,7 @@ class ChromaDBVectorStore(BaseVectorStore):
             kwargs = {
                 "name": "my-collection",
                 "metadata": {"description": "vector-store for data"},
-                "embedding_function":None
+                "embedding_function": None,
             }
             return self.client.get_or_create_collection(**kwargs)
         except ChromaDBError as e:
@@ -46,14 +46,19 @@ class ChromaDBVectorStore(BaseVectorStore):
         self.__dict__.pop("collection", None)
         self.__dict__.pop("client", None)
 
-    def add(self, chunks: list[str], embeddings: list[list[float]], metadatas: list[Metadata]):
+    def add(
+        self,
+        chunks: list[str],
+        embeddings: list[list[float]],
+        metadatas: list[Metadata],
+    ):
         try:
             if not chunks or not metadatas or not embeddings:
                 raise VectorStoreError(
                     f"Chunks, Embeddings and metadatas must not be empty len(chunks)={len(chunks)} len(metadatas)={len(metadatas)}"
                 )
 
-            if not(len(chunks) == len(metadatas) == len(embeddings)):
+            if not (len(chunks) == len(metadatas) == len(embeddings)):
                 raise VectorStoreError(
                     f"Chunks, embeddings and metadatas must have the same length len(chunks)={len(chunks)} len(metadatas)={len(metadatas)}"
                 )
@@ -65,7 +70,12 @@ class ChromaDBVectorStore(BaseVectorStore):
             ids = self.get_chunk_ids(chunks, metadatas)
 
             # upsert keeps re-running ingestion for the same file idempotent.
-            self.collection.upsert(ids=ids, embeddings=embeddings, documents=chunks, metadatas=metadata_dicts)
+            self.collection.upsert(
+                ids=ids,
+                embeddings=embeddings,
+                documents=chunks,
+                metadatas=metadata_dicts,
+            )
         except VectorStoreError as e:
             raise e
         except Exception as e:
