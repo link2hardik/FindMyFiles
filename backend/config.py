@@ -36,6 +36,7 @@ try:
 
     CHUNKER = RecursiveChunker(chunk_size=512, overlap=64)
     ENCODER = MonaAIEncoder()
+    ENCODER.encode_query("warmup")
 
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
     DATA_DIR = os.path.join(BASE_DIR, "data")
