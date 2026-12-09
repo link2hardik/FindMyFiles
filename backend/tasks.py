@@ -2,8 +2,9 @@ from backend.celery_app import celery_app
 from backend.chunker import ChunkingError
 from backend.filestore.base_filestore import FileStoreError
 from backend.ingestors.base_ingestor import BaseIngestor, IngestionError
-from backend.config import CHUNKER, FILE_STORE, VECTOR_STORE, APP_STATE
+from backend.config import CHUNKER, FILE_STORE, VECTOR_STORE, APP_STATE, ENCODER
 from backend.app_state import AppStateError
+from backend.text_encoders import EmbeddingError
 from backend.vector_store.base_vector_store import VectorStoreError
 
 
@@ -30,7 +31,9 @@ def process_ingest_file(file_id, app_state_id, use_api=False) -> str:
         text_chunks = CHUNKER.split_text(text)
         APP_STATE.update_file(app_state_id, "Chunking Complete")
         print(f"Chunking complete for {file.file_name}...")
-        VECTOR_STORE.add(text_chunks, [metadata] * len(text_chunks))
+        text_embeddings = ENCODER.encode_documents(text_chunks)
+        print(f"Embedding complete for {file.file_name}...")
+        VECTOR_STORE.add(text_chunks, text_embeddings, [metadata] * len(text_chunks))
         APP_STATE.update_file(app_state_id, "Embedding Complete")
         print(f"Vector embeddings complete for {file.file_name}...")
         APP_STATE.update_file(app_state_id, "Ingestion Successful")
@@ -70,6 +73,17 @@ def process_ingest_file(file_id, app_state_id, use_api=False) -> str:
         except AppStateError as app_state_e:
             return f"AppState Error: {app_state_e}"
         return f"Chunking Error: {e}"
+
+    except EmbeddingError as e:
+        try:
+            APP_STATE.update_file(
+                app_state_id,
+                status="Ingestion Failed",
+                error_msg=f"Embedding Error: {e}",
+            )
+        except AppStateError as app_state_e:
+            return f"AppState Error: {app_state_e}"
+        return f"Embedding Error: {e}"
 
     except VectorStoreError as e:
         try:

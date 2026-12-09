@@ -15,11 +15,13 @@ class BaseVectorStore(ABC):
         self.path = path
 
     @abstractmethod
-    def add(self, chunks: list[str], metadata: dict = None):
-        "store chunks in the vector database."
+    def add(
+        self, chunks: list[str], embeddings: list[list[float]], metadata: dict = None
+    ):
+        "store chunks and embeddings in the vector database."
 
     @abstractmethod
-    def get(self, query: str, k=10, constraints: dict = None):
+    def get(self, query_embeddding: list[float], k=10, constraints: dict = None):
         "return the relevant chunks."
         # TODO: Standardise the output format for any vectorstore implimentation
 

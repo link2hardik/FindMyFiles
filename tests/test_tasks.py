@@ -1,6 +1,6 @@
 """Integration tests for the Celery ingestion task (backend.tasks.process_ingest_file).
 
-All dependencies (FILE_STORE, CHUNKER, VECTOR_STORE, APP_STATE) are mocked at
+All dependencies (FILE_STORE, CHUNKER, ENCODER, VECTOR_STORE, APP_STATE) are mocked at
 their import site in backend.tasks. Tests verify the full pipeline orchestration:
 file retrieval → ingestor dispatch → text extraction → chunking → embedding →
 status updates, plus all error-handling branches.
@@ -14,11 +14,22 @@ import pytest
 from backend.app_state import AppStateError
 from backend.filestore.base_filestore import IngestableFile
 from backend.ingestors.base_ingestor import BaseIngestor, IngestionError, Metadata
+from backend.text_encoders import EmbeddingError
 
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def mock_encoder():
+    """Task tests never load model weights or make model download requests."""
+    with patch("backend.tasks.ENCODER") as encoder:
+        encoder.encode_documents.side_effect = lambda chunks: [
+            [float(index), 1.0] for index, _ in enumerate(chunks)
+        ]
+        yield encoder
 
 
 @pytest.fixture(autouse=True)
@@ -105,10 +116,10 @@ class TestSuccessfulPipeline:
     @patch("backend.tasks.CHUNKER")
     @patch("backend.tasks.APP_STATE")
     @patch("backend.tasks.FILE_STORE")
-    def test_pipeline_passes_chunks_and_metadata_to_vector_store(
-        self, mock_fs, mock_state, mock_chunker, mock_vs
+    def test_pipeline_passes_chunks_embeddings_and_metadata_to_vector_store(
+        self, mock_fs, mock_state, mock_chunker, mock_vs, mock_encoder
     ):
-        """The task passes the chunked text and replicated metadata to VECTOR_STORE.add."""
+        """Encoding happens before storage, preserving chunks and metadata."""
         from backend.tasks import process_ingest_file
 
         meta = _fake_metadata("doc.fake", "fake")
@@ -120,8 +131,10 @@ class TestSuccessfulPipeline:
 
         process_ingest_file(file_id=1, app_state_id=10)
 
+        mock_encoder.encode_documents.assert_called_once_with(["c1", "c2", "c3"])
         mock_vs.add.assert_called_once_with(
             ["c1", "c2", "c3"],
+            [[0.0, 1.0], [1.0, 1.0], [2.0, 1.0]],
             [meta, meta, meta],
         )
 
@@ -144,6 +157,39 @@ class TestSuccessfulPipeline:
         result = process_ingest_file(file_id=1, app_state_id=10)
 
         assert result is None
+
+
+@pytest.mark.parametrize("status_update_fails", [False, True])
+@patch("backend.tasks.VECTOR_STORE")
+@patch("backend.tasks.CHUNKER")
+@patch("backend.tasks.APP_STATE")
+@patch("backend.tasks.FILE_STORE")
+def test_embedding_failure_stops_before_storage(
+    mock_fs, mock_state, mock_chunker, mock_vs, mock_encoder, status_update_fails
+):
+    from backend.tasks import process_ingest_file
+
+    BaseIngestor.ingestor_map["fake"] = FakeIngestor()
+    mock_fs.get.return_value = _fake_file("doc.fake")
+    mock_chunker.split_text.return_value = ["chunk"]
+    mock_encoder.encode_documents.side_effect = EmbeddingError("inference failed")
+
+    def update_file(*args, **kwargs):
+        if status_update_fails and kwargs.get("status") == "Ingestion Failed":
+            raise AppStateError("status database unavailable")
+
+    mock_state.update_file.side_effect = update_file
+    result = process_ingest_file(file_id=1, app_state_id=10)
+
+    assert result == (
+        "AppState Error: status database unavailable"
+        if status_update_fails
+        else "Embedding Error: inference failed"
+    )
+    mock_state.update_file.assert_called_with(
+        10, status="Ingestion Failed", error_msg="Embedding Error: inference failed"
+    )
+    mock_vs.add.assert_not_called()
 
 
 # ===================================================================

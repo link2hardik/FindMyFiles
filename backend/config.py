@@ -9,6 +9,7 @@ from backend.ingestors.audio_ingestor import AudioIngestor
 from backend.ingestors.pdf_ingestor import PdfIngestor
 from backend.vector_store.local_vec_store import ChromaDBVectorStore
 from backend.chunker.recursive_chunker import RecursiveChunker
+from backend.text_encoders.text_encoders import MonaAIEncoder
 from backend.app_state import AppState
 import dotenv
 import os
@@ -34,6 +35,8 @@ try:
     PDF_INGESTOR = PdfIngestor(accepted_formats=["pdf"])
 
     CHUNKER = RecursiveChunker(chunk_size=512, overlap=64)
+    ENCODER = MonaAIEncoder()
+    ENCODER.encode_query("warmup")
 
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
     DATA_DIR = os.path.join(BASE_DIR, "data")

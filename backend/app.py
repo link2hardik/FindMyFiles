@@ -5,10 +5,11 @@ from typing import Annotated
 from backend.filestore.base_filestore import FileStoreError, IngestableFile
 from backend.filestore.local_filestore import DataNotFoundError
 from backend.app_state import AppStateError
+from backend.text_encoders import EmbeddingError
 from backend.vector_store.base_vector_store import VectorStoreError
 from backend.ingestors.base_ingestor import BaseIngestor
 from backend.tasks import process_ingest_file
-from backend.config import FILE_STORE, VECTOR_STORE, APP_STATE
+from backend.config import FILE_STORE, VECTOR_STORE, APP_STATE, ENCODER
 from backend.search import SearchRequest, build_where, shape_search_response
 
 app = FastAPI()
@@ -191,7 +192,10 @@ def search(request: SearchRequest):
 
     where = build_where(request.extension, request.date_from, request.date_to)
     try:
-        raw = VECTOR_STORE.get(request.q, k=request.k, constraints=where)
+        query_embedding = ENCODER.encode_query(request.q)
+        raw = VECTOR_STORE.get(query_embedding, k=request.k, constraints=where)
+    except EmbeddingError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
     except VectorStoreError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
     return shape_search_response(raw, request)
