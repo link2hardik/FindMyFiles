@@ -33,7 +33,7 @@ def process_ingest_file(file_id, app_state_id, use_api=False) -> str:
         print(f"Chunking complete for {file.file_name}...")
         text_embeddings = ENCODER.encode_documents(text_chunks)
         print(f"Embedding complete for {file.file_name}...")
-        VECTOR_STORE.add(text_embeddings, [metadata] * len(text_chunks))
+        VECTOR_STORE.add(text_chunks, text_embeddings, [metadata] * len(text_chunks))
         APP_STATE.update_file(app_state_id, "Embedding Complete")
         print(f"Vector embeddings complete for {file.file_name}...")
         APP_STATE.update_file(app_state_id, "Ingestion Successful")
