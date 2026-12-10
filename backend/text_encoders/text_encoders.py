@@ -3,14 +3,16 @@ from .base_encoder import BaseEncoder, EmbeddingError
 from functools import cached_property
 
 DEVICE = "cpu"
-
+MODEL_NAME = "nomic-ai/nomic-embed-text-v1.5"
+MODEL_REVISION = "e9b6763023c676ca8431644204f50c2b100d9aab"
 
 class MonaAIEncoder(BaseEncoder):
     @cached_property
     def encoder(self):
         try:
             return SentenceTransformer(
-                "nomic-ai/nomic-embed-text-v1.5",
+                MODEL_NAME,
+                revision=MODEL_REVISION,
                 trust_remote_code=False,
                 device=DEVICE,
             )
