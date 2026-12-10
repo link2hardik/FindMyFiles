@@ -8,7 +8,7 @@ from backend.text_encoders import EmbeddingError
 from backend.text_encoders.text_encoders import MonaAIEncoder
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def model_factory(monkeypatch):
     factory = Mock()
     monkeypatch.setattr(module, "SentenceTransformer", factory)
@@ -23,7 +23,10 @@ def test_model_loads_lazily_and_is_reused(model_factory):
     assert encoder.encode_documents(["document"]) == [[0.6, 0.8]]
     assert encoder.encode_query("query") == [0.6, 0.8]
     model_factory.assert_called_once_with(
-        "nomic-ai/nomic-embed-text-v1.5", trust_remote_code=False, device="cpu"
+        module.MODEL_NAME,
+        revision=module.MODEL_REVISION,
+        trust_remote_code=False,
+        device="cpu",
     )
     assert model_factory.return_value.encode.call_args_list[0].kwargs == {
         "prompt": "search_document: ",
