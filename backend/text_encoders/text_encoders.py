@@ -6,6 +6,7 @@ DEVICE = "cpu"
 MODEL_NAME = "nomic-ai/nomic-embed-text-v1.5"
 MODEL_REVISION = "e9b6763023c676ca8431644204f50c2b100d9aab"
 
+
 class MonaAIEncoder(BaseEncoder):
     @cached_property
     def encoder(self):
